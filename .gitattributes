@@ -1,0 +1,4 @@
+* text=auto eol=lf
+weights/* -text
+weights/*.npz binary
+weights/*.txt -diff
