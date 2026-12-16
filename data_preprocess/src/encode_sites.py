@@ -12,7 +12,7 @@ CHECKSUM = "24c5fa474c48f3b754b86efe752d5f189d2bcd88190fa2270fc92b2ef3034189"
 
 def encode_site_windows(sites, model_dir=None):
     source = model_dir or MODEL
-    options = dict(revision=REVISION)
+    options = dict(revision=REVISION, local_files_only=model_dir is not None)
     if model_dir:
         with (model_dir / "model.safetensors").open("rb") as weights:
             if hashlib.file_digest(weights, "sha256").hexdigest() != CHECKSUM:

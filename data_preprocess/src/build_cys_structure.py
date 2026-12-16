@@ -17,7 +17,11 @@ import pandas as pd
 from Bio.PDB import NeighborSearch, PDBParser
 from Bio.SeqUtils import seq1
 from propka.run import single
-from cys_hbond_features import merge_hbond_features
+
+if __package__:
+    from .cys_hbond_features import merge_hbond_features
+else:
+    from cys_hbond_features import merge_hbond_features
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,13 +34,9 @@ FIELDS = ["structure_model", "structure_sha256", "fragment_margin", "structure_s
           "af_plddt", "sg_sasa_a2", "sidechain_rsasa", *COUNTS, "cys_pka", "pka_status"]
 
 
-def compute(task):
+def compute_model(task):
     model, compressed, sequence, targets = task
     digest = hashlib.sha256(compressed).hexdigest()
-    key = hashlib.sha256(repr((digest, sequence, targets)).encode()).hexdigest()
-    cached = CACHE / "cys_structure_v1" / f"{model}-{key}.json"
-    if cached.exists():
-        return json.loads(cached.read_text())
     pdb = gzip.decompress(compressed).decode("ascii")
     structure = PDBParser(QUIET=True).get_structure(model, io.StringIO(pdb))
     chain, = structure.get_chains()
@@ -58,7 +58,6 @@ def compute(task):
         areas = surface.residueAreas()[chain.id]
         sulfur = {int(fs.residueNumber(i)): surface.atomArea(i) for i in range(fs.nAtoms())
                   if fs.atomName(i).strip() == "SG" and fs.residueName(i).strip() == "CYS"}
-        logging.getLogger("propka").setLevel(logging.ERROR)
         mol = single("model.pdb", stream=io.StringIO(pdb), write_pka=False)
         conf, = mol.conformation_names
         groups = {g.atom.res_num: g for g in mol.conformations[conf].groups if g.type == "CYS"}
@@ -87,6 +86,18 @@ def compute(task):
                 ) else "not_titratable_in_model"
                 row["pka_status"] = status
             result.append(row)
+    return result
+
+
+def compute(task):
+    model, compressed, sequence, targets = task
+    digest = hashlib.sha256(compressed).hexdigest()
+    key = hashlib.sha256(repr((digest, sequence, targets)).encode()).hexdigest()
+    cached = CACHE / "cys_structure_v1" / f"{model}-{key}.json"
+    if cached.exists():
+        return json.loads(cached.read_text())
+    logging.getLogger("propka").setLevel(logging.ERROR)
+    result = compute_model(task)
     staged = cached.with_suffix(".part")
     staged.write_text(json.dumps(result, allow_nan=False))
     staged.replace(cached)
@@ -122,6 +133,10 @@ def annotate_thiols(sites):
     source = CACHE / "human_binding_disulfide.json.gz"
     with gzip.open(source, "rt") as handle:
         entries = json.load(handle)["results"]
+    return annotate_entries(sites, entries)
+
+
+def annotate_entries(sites, entries):
     checksums = sites.set_index("sequence_id").sequence_sha256.to_dict()
     covered, annotations = set(), {}
     ion = re.compile(r"(?:Zn|Fe|Cu|Co|Ca|Mg|Mn|Ni|Mo|Na|K)(?:\(\d?\+\)| cation)?")
@@ -158,7 +173,7 @@ def annotate_thiols(sites):
         lambda name: "none_annotated" if name in covered else "annotation_unavailable"))
 
 
-def publish(sites, records, done):
+def select_structures(sites, records, done=True):
     columns = ["site_id", *FIELDS]
     table = pd.DataFrame.from_records(records, columns=columns)
     # 重叠片段优先采用有 SG 且目标离片段边界最远的结构。
@@ -169,7 +184,7 @@ def publish(sites, records, done):
     table["structure_status"] = table.structure_status.fillna(
         "no_matching_af_model_or_fragment" if done else "pending_structure")
     table["pka_status"] = table.pka_status.fillna(table.structure_status)
-    table["uniprot_thiol_annotation"] = sites["uniprot_thiol_annotation"]
+    table["uniprot_thiol_annotation"] = sites["uniprot_thiol_annotation"].to_numpy()
     masked = (table.structure_status.eq("mapped") &
               ~table.uniprot_thiol_annotation.isin(["none_annotated", "annotation_unavailable"]))
     table.loc[masked, "cys_pka"] = np.nan
@@ -180,6 +195,12 @@ def publish(sites, records, done):
     if (table.loc[mapped, ["af_plddt", "sg_sasa_a2", "sidechain_rsasa", *COUNTS]].isna().any().any()
             or not table.cys_pka.notna().equals(table.pka_status.eq("estimated"))):
         raise ValueError("结构结果与状态不一致")
+    return table
+
+
+def publish(sites, records, done):
+    table = select_structures(sites, records, done)
+    mapped = table.structure_status.eq("mapped")
     hbond_path = OUT / "cys_hbond_features.tsv"
     if hbond_path.exists():
         table = merge_hbond_features(table, pd.read_csv(hbond_path, sep="\t"))

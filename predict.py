@@ -3,14 +3,14 @@ import hashlib
 from io import BytesIO
 from pathlib import Path
 
-import lightgbm as lgb
 import numpy as np
 import pandas as pd
 from scipy.special import expit
 
+from data_preprocess.src.prepare_model_input import ESM, STATIC
+
 
 WEIGHTS = Path(__file__).resolve().parent / "weights"
-ESM = [f"esm2_{i:03d}" for i in range(320)]
 SHA256 = {
     "IDA": "834288fd0d34588b811bacdb9aa28d26436fad12be959eb525bc8c1d42ec090f",
     "I3S": "c719aca8b11a9dc8c19baa3b75fbab0553dd1c95a92aa1dfbabce3efcf6dad8a",
@@ -35,14 +35,17 @@ def load_weights(task):
         w = dict(archive)
     names = w["features"].tolist()
     if (w["metabolite"] != task or w["model"] != MODEL or w["plddt_cutoff"] != 50
-            or names[:5] != COMPACT or len(set(names)) != 25):
+            or names != COMPACT + STATIC):
         raise ValueError(f"{task} 模型配置不匹配")
     return w
 
 
-def read_sites(path, names):
+def read_sites(source, names):
     columns = ["site_id", *ESM, *names[5:]]
-    df = pd.read_table(path, usecols=columns, dtype={col: np.float32 for col in ESM})
+    if isinstance(source, pd.DataFrame):
+        df = source[columns]
+    else:
+        df = pd.read_table(source, usecols=columns, dtype={col: np.float32 for col in ESM})
     if df.empty or df.site_id.isna().any() or not df.site_id.is_unique:
         raise ValueError("输入为空或 site_id 缺失、重复")
     if not np.isfinite(df[ESM].to_numpy()).all() or not df.uniprot_is_disulfide.isin([0, 1]).all():
@@ -74,6 +77,9 @@ def project(esm, w):
 
 
 def ensemble(x, w):
+    # macOS 上先载入 LightGBM 的 OpenMP 库会干扰 PyTorch 的多线程序列编码。
+    import lightgbm as lgb
+
     score = np.zeros(len(x), dtype=np.float64)
     for branch in BRANCHES:
         weight, mu, sd, rounds = w[branch]
@@ -115,22 +121,37 @@ def predict(path, metabolite=None):
 def main():
     parser = argparse.ArgumentParser(description="Cysresponse | CorePlus25 Consensus2")
     parser.add_argument("--metabolite", choices=list(SHA256), help="只加载指定代谢物的模型")
-    parser.add_argument("--input", type=Path, help="位点特征 TSV")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--sites", type=Path, help="含 site_id 列的 Cys 位点清单 TSV")
+    source.add_argument("--input", type=Path, help="已有的完整位点特征 TSV")
+    source.add_argument("--check", action="store_true", help="只核对模型配置与权重 SHA-256")
+    refs = parser.add_mutually_exclusive_group()
+    refs.add_argument("--reference-dir", type=Path, help="从本地项目参考库离线计算特征")
+    refs.add_argument("--cache-dir", type=Path, help="在线参考数据的缓存目录，默认 work/cache")
     parser.add_argument("--output", type=Path, help="新的预测 TSV 文件")
-    parser.add_argument("--check", action="store_true", help="只核对模型配置与权重 SHA-256")
     args = parser.parse_args()
+    if not args.sites and (args.reference_dir or args.cache_dir):
+        parser.error("--reference-dir 和 --cache-dir 仅适用于 --sites")
     if args.check:
-        if args.input or args.output:
-            parser.error("--check 不与输入输出参数合用")
+        if args.output:
+            parser.error("--check 不与 --output 合用")
         for task in ([args.metabolite] if args.metabolite else SHA256):
             load_weights(task)
             print(f"OK {task}.npz")
         return
-    if not args.input or not args.output:
-        parser.error("请同时提供 --input 和 --output")
+    if not args.output:
+        parser.error("请提供 --output")
     if args.output.exists():
-        raise FileExistsError(args.output)
-    results = predict(args.input, args.metabolite)
+        parser.error(f"输出文件已存在，请换用新路径 {args.output}")
+    data = args.input
+    if args.sites:
+        from data_preprocess.src.site_features import build_features
+
+        try:
+            data = build_features(args.sites, args.reference_dir, args.cache_dir or Path("work/cache"))
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+    results = predict(data, args.metabolite)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     results.to_csv(args.output, sep="\t", index=False, mode="x")
     print(f"{len(results)} predictions -> {args.output}")

@@ -6,6 +6,7 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 FEATURES = ROOT / "data_preprocess/cys_embedding"
+ESM = [f"esm2_{i:03d}" for i in range(320)]
 STATIC = [
     "window_gravy", "window_acidic_fraction", "window_basic_fraction", "af_plddt",
     "uniprot_is_disulfide", "sidechain_rsasa", "sg_other_heavy_count_6a",
@@ -22,21 +23,24 @@ def by_site(frame):
     return frame.set_index("site_id")
 
 
-def prepare(features, geometry, sites=None):
-    esm = [f"esm2_{i:03d}" for i in range(320)]
-    table = by_site(pd.read_parquet(features))
-    if sites is not None:
-        ids = by_site(pd.read_table(sites, usecols=["site_id"])).index
-        table = table.loc[ids]
+def model_input(table):
     ann = table.uniprot_thiol_annotation
     if ann.isna().any():
         raise ValueError("缺少 UniProt 巯基注释，无法编码二硫键状态")
     table["uniprot_is_disulfide"] = ann.eq("disulfide").astype("int8")
-    extra = [name for name in STATIC if name not in table]
+    return table[ESM + STATIC].reset_index()
+
+
+def prepare(features, geometry, sites=None):
+    table = by_site(pd.read_parquet(features))
+    if sites is not None:
+        ids = by_site(pd.read_table(sites, usecols=["site_id"])).index
+        table = table.loc[ids]
+    extra = [name for name in STATIC if name not in table and name != "uniprot_is_disulfide"]
     geom = by_site(pd.read_table(geometry, usecols=["site_id", *extra]))
     # 有结构但漏行和结构本身缺失需要区分，要求几何表为未映射位点也保留一行。
     table = table.join(geom.loc[table.index], validate="one_to_one")
-    return table[esm + STATIC].reset_index()
+    return model_input(table)
 
 
 def main():

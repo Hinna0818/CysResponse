@@ -5,6 +5,10 @@
 !/README.md
 !/requirements.txt
 !/predict.py
+!/examples/
+!/examples/sites.tsv
+!/tests/
+!/tests/test_predict.py
 !/docs/
 !/docs/*.md
 !/uniprot_data/

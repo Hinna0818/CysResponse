@@ -6,7 +6,6 @@ import os
 import tarfile
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
-from itertools import batched
 from pathlib import Path
 
 import biotite.structure as structure
@@ -218,6 +217,7 @@ def compute_structure_pocket(job):
 
         row = dict(
             site_id=site,
+            sg_other_heavy_count_6a=other_heavy_counts[6],
             pocket_res_count_6a=shell_counts[6],
             pocket_res_count_8a=shell_counts[8],
             pocket_res_count_10a=shell_counts[10],
@@ -249,6 +249,8 @@ def compute_structure_pocket(job):
 
 
 def main():
+    from itertools import batched
+
     parser = argparse.ArgumentParser(description="Compute lightweight 3D pocket features for IDA Cys sites.")
     parser.add_argument(
         "--site-tables",

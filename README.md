@@ -1,64 +1,60 @@
 # Cysresponse
 
-使用蛋白质序列和半胱氨酸（Cys）周围的结构特征，预测代谢物处理后 IA-alkyne 标记信号强下降的可能性。七种代谢物分别训练，每个 `.npz` 文件包含一个可独立使用的 **CorePlus25 双分支模型**（`Consensus2_ens5`）。
+Cysresponse 根据人类蛋白质的半胱氨酸（Cys）位点，预测代谢物处理后 IA-alkyne 标记信号下降至少一半（log₂FC ≤ −1）的可能性。**IDA、I3S、5HTP、CAA、CDCA、DCA、FA** 各有一个独立训练的 CorePlus25 双分支模型。
 
-| 训练批次 | 独立模型 |
-|---|---|
-| G1 | [IDA](weights/IDA.npz)、[I3S](weights/I3S.npz) |
-| G5 | [5HTP](weights/5HTP.npz)、[CAA](weights/CAA.npz)、[CDCA](weights/CDCA.npz)、[DCA](weights/DCA.npz)、[FA](weights/FA.npz) |
+输入一份 Cys 清单即可。程序从 [UniProt](https://www.uniprot.org/) 读取序列并核对位点，用 [ESM-2 8M](https://huggingface.co/biohub/esm2_t6_8M_UR50D) 编码 Cys 周围的序列，从 [AlphaFold DB](https://alphafold.ebi.ac.uk/) 获取 v6 结构并计算局部理化特征，最后调用七个模型预测。无需原始质谱数据或实验标签。
 
-仓库包含[原始数据处理流程](docs/preprocessing.md)、[推理入口](predict.py)和[模型权重](weights/)。原始质谱数据、训练与测试表、参考蛋白组、预训练 ESM-2 和 AlphaFold 归档均需在本地另备。使用已有位点特征时，可以直接运行推理。
+## 安装
 
-## 运行推理
+使用 Python 3.11。macOS 需要安装 Xcode 命令行工具和 OpenMP（`brew install libomp`），Linux 需具备 C 编译器、Python 开发头文件和 OpenMP 运行库。
 
-从仓库根目录执行。推理依赖按 Python 3.10 环境固定，预处理的额外依赖见[环境说明](docs/preprocessing.md#运行环境)。
-
-```sh
+```bash
+git clone https://github.com/Hinna0818/Cysresponse.git
+cd Cysresponse
+python3.11 -m venv work/venv
+source work/venv/bin/activate
 python -m pip install -r requirements.txt
-python predict.py --check
-python predict.py --input work/sites.tsv --output work/predictions.tsv
 ```
 
-`--check` 无需实验数据，核对七个权重包的 SHA-256 和模型配置。输出文件必须使用新路径。只预测一种代谢物时，用 `--metabolite` 指定名称。下面的命令只需要 `weights/IDA.npz`。
+## 输入 Cys 清单
 
-```sh
-python predict.py --check --metabolite IDA
-python predict.py --metabolite IDA --input work/sites.tsv --output work/ida.tsv
+将位点保存为 UTF-8 制表符分隔文件 `my_cys.tsv`，只保留 `site_id` 一列，格式见 [examples/sites.tsv](examples/sites.tsv)。
+
+```tsv
+site_id
+P09382_C43
+P09382_C3
 ```
 
-### 准备输入
+每行一个位点，格式为 UniProt 序列编号、`_C` 和从 1 开始的残基位置。例如 `P09382_C43` 表示 P09382 的第 43 个残基是 Cys。使用亚型时保留编号后缀，按该亚型的完整序列计数。重复位点、坐标越界或目标残基不是 Cys 时，程序会停止并指出问题。
 
-`work/sites.tsv` 使用制表符分隔，每个位点一行，需要以下列。
+## 运行预测
 
-| 列 | 含义 |
-|---|---|
-| `site_id` | 唯一位点标识，约定为 UniProt 序列编号、`_C` 和从 1 起算的 Cys 位置 |
-| `esm2_000` 至 `esm2_319` | ESM-2 8M 第六层中心 Cys 的 320 个有限数值，窗口左右各最多 15 个残基 |
-| [输入脚本](data_preprocess/src/prepare_model_input.py) 中 `STATIC` 的 20 列 | 窗口性质、pLDDT、UniProt 二硫键标记和局部结构特征。二硫键标记用 0 或 1，缺失结构信息用 NA |
+在仓库根目录运行以下命令，默认预测全部七种代谢物。首次试用可将 `my_cys.tsv` 换成 `examples/sites.tsv`。
 
-如果已经完成[预处理第 1 至 3 步](docs/preprocessing.md)，可以用下列命令生成输入。第一步使用 Python 3.12 或更高版本和本地 AlphaFold v6 归档，已有 `all_geometry.tsv` 时可跳过。第二步依赖 pandas 和 PyArrow，按 `site_id` 对齐表格。需要指定子集时，添加 `--sites work/selected.tsv`，其中 `site_id` 列须唯一。
-
-```sh
-python train/sites_pred/new_src/build_site_geometry.py
-python data_preprocess/src/prepare_model_input.py \
-  --features data_preprocess/cys_embedding/cys_features.parquet \
-  --geometry data_preprocess/cys_embedding/all_geometry.tsv \
-  --output work/sites.tsv
+```bash
+python predict.py --sites my_cys.tsv --output predictions.tsv
 ```
 
-## 解读预测
+只预测 IDA 时，指定 `--metabolite`。每次运行请使用新的输出文件名。
 
-输出中每个 `site_id` 和 `metabolite` 组合占一行。筛选候选位点时，在每种代谢物内按 `score_Consensus2_ens5` 降序排列，同分时按 `site_id` 升序排列。
+```bash
+python predict.py --sites my_cys.tsv --metabolite IDA --output ida.tsv
+```
 
-| 字段 | 说明 |
-|---|---|
-| `score_Consensus2_ens5` | 双分支标准化融合分数，越高表示越优先验证。分数没有 log₂FC 单位 |
-| `prob_Consensus2_ens5` | 以训练集折外分数做 Platt 校准，目标为 log₂FC ≤ −1 |
+默认按蛋白编号向 UniProt 和 AlphaFold DB 查询，首次运行还会从 Hugging Face 下载固定版本的 ESM-2。位点坐标和预测结果保留在本机。参考数据缓存在 `work/cache/`，可用 `--cache-dir` 指定其他目录。在线序列与注释可能随数据库更新而变化。网络或下载错误会中止预测。
 
-每个权重包都包含该代谢物的序列投影、LightGBM 模型、标准化和校准参数。Listwise BCE 和 Downside Huber 两个分支各对 5 个随机种子（42–46）的预测取平均，然后用该分支在训练集上的折外均值和标准差做标准化，分别以 60% 和 40% 的权重融合。
+如已备好[本地参考数据](docs/preprocessing.md#3-序列与结构特征)，可加 `--reference-dir /path/to/project` 离线运行。该目录须包含 `uniprot_data/protein_sequences.tsv`，以及 `.environment_check/` 下的 UniProt 注释、ESM-2 和人类 AlphaFold v6 归档。
 
-每种代谢物的序列投影将 320 维输入转换为 Ridge 预测、Logistic 概率和 PLS 的第 2 至 4 个分量，再拼接 20 个静态特征。pLDDT 低于 50 或缺失时，模型将 15 个局部结构特征设为缺失。输入无需提供任何处理后的实测信号。
+## 查看结果
 
-## 适用范围
+输出为 TSV，每个「位点 × 代谢物」组合占一行。示例中的两个位点默认得到 14 行预测。筛选候选时，先按 `metabolite` 分组，再按 `score_Consensus2_ens5` 从高到低排序。
 
-模型用于上述七种处理下的候选排序。以两组正强度的平均 log₂ 值之差定义 log₂FC。缺失测量不能当作阴性。对从未测量的位点，校准概率仍需独立验证。IA-alkyne 标记下降可以反映竞争或可及性变化，单凭预测不能确认代谢物与 Cys 形成了直接共价加合物。
+| 列名 | 含义 |
+| --- | --- |
+| `site_id` | 输入的 Cys 位点 |
+| `metabolite` | 代谢物编号 |
+| `score_Consensus2_ens5` | 排序分数，越高越优先验证 |
+| `prob_Consensus2_ens5` | 用训练集折外预测校准的 log₂FC ≤ −1 概率 |
+
+缺少匹配结构或位点 pLDDT 低于 50 时，模型按训练规则将 15 个局部结构特征视为缺失。对从未测量的位点，概率的准确性仍需独立验证。标记信号降低可能反映竞争或位点可及性变化，单凭预测无法确认直接共价修饰。

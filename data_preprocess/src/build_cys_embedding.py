@@ -5,11 +5,27 @@ import numpy as np
 import pandas as pd
 from Bio.Data.IUPACData import protein_letters
 from Bio.SeqUtils.ProtParam import ProteinAnalysis
-from encode_sites import CHECKSUM, MODEL, REVISION, encode_site_windows
+
+if __package__:
+    from .encode_sites import CHECKSUM, MODEL, REVISION, encode_site_windows
+else:
+    from encode_sites import CHECKSUM, MODEL, REVISION, encode_site_windows
 
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "data_preprocess/cys_embedding"
+
+
+def sequence_features(sites, model_dir):
+    sites = sites.reset_index(drop=True)
+    windows = sites.window_31
+    sites["window_acidic_fraction"] = windows.str.count("[DE]") / windows.str.len()
+    sites["window_basic_fraction"] = windows.str.count("[KRH]") / windows.str.len()
+    sites["window_gravy"] = [ProteinAnalysis(w).gravy() if set(w) <= set(protein_letters)
+                             else np.nan for w in windows]
+    embedding = encode_site_windows(sites, model_dir)
+    columns = [f"esm2_{i:03d}" for i in range(embedding.shape[1])]
+    return pd.concat([sites, pd.DataFrame(embedding, columns=columns)], axis=1)
 
 
 def main():
@@ -37,15 +53,7 @@ def main():
         if (row.sequence[i] != "C" or row.upstream_length != min(15, i)
                 or row.window_31 != row.sequence[max(i - 15, 0):i + 16]):
             raise ValueError(f"窗口与序列不符：{row.site_id}")
-    sites = sites.drop(columns="sequence")
-    windows = sites.window_31
-    sites["window_acidic_fraction"] = windows.str.count("[DE]") / windows.str.len()
-    sites["window_basic_fraction"] = windows.str.count("[KRH]") / windows.str.len()
-    sites["window_gravy"] = [ProteinAnalysis(w).gravy() if set(w) <= set(protein_letters)
-                             else np.nan for w in windows]
-    embedding = encode_site_windows(sites, ROOT / ".environment_check/esm2_t6_8M_UR50D")
-    columns = [f"esm2_{i:03d}" for i in range(embedding.shape[1])]
-    result = pd.concat([sites, pd.DataFrame(embedding, columns=columns)], axis=1)
+    result = sequence_features(sites.drop(columns="sequence"), ROOT / ".environment_check/esm2_t6_8M_UR50D")
     OUTPUT.mkdir(exist_ok=True)
     path = OUTPUT / "cys_sequence_features.parquet"
     staged = path.with_suffix(".parquet.part")
@@ -55,7 +63,7 @@ def main():
     summary = dict(model=MODEL, revision=REVISION, weights_sha256=CHECKSUM, layer=6,
                    window_radius=15, dimensions=320, site_count=len(sites),
                    protein_count=sites.sequence_id.nunique(),
-                   gravy_missing=int(sites.window_gravy.isna().sum()), inputs=[p.name for p in paths])
+                   gravy_missing=int(result.window_gravy.isna().sum()), inputs=[p.name for p in paths])
     (OUTPUT / "sequence_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary), flush=True)
 
