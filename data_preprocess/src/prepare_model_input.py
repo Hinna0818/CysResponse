@@ -1,5 +1,4 @@
 import argparse
-import json
 from pathlib import Path
 
 import pandas as pd
@@ -7,6 +6,14 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[2]
 FEATURES = ROOT / "data_preprocess/cys_embedding"
+STATIC = [
+    "window_gravy", "window_acidic_fraction", "window_basic_fraction", "af_plddt",
+    "uniprot_is_disulfide", "sidechain_rsasa", "sg_other_heavy_count_6a",
+    "sg_burial_shell_ratio", "sg_cb_outward_cos_10a", "cys_pka", "min_dist_pos_n_15a",
+    "min_dist_acid_o_15a", "hbond_n_donor_sidechain_5a", "hbond_n_acceptor_sidechain_5a",
+    "min_dist_other_sg_15a", "pocket_hydrophobic_frac_8a", "pocket_aromatic_frac_8a",
+    "min_dist_aromatic_15a", "chi1_sin", "chi1_cos",
+]
 
 
 def by_site(frame):
@@ -16,9 +23,6 @@ def by_site(frame):
 
 
 def prepare(features, geometry, sites=None):
-    config = json.loads((ROOT / "weights/model.json").read_text())
-    # 前五列是各个预测头独立学习的投影，推理时由同一组 320 维 ESM-2 输入计算。
-    static = config["features"][5:]
     esm = [f"esm2_{i:03d}" for i in range(320)]
     table = by_site(pd.read_parquet(features))
     if sites is not None:
@@ -28,11 +32,11 @@ def prepare(features, geometry, sites=None):
     if ann.isna().any():
         raise ValueError("缺少 UniProt 巯基注释，无法编码二硫键状态")
     table["uniprot_is_disulfide"] = ann.eq("disulfide").astype("int8")
-    extra = [name for name in static if name not in table]
+    extra = [name for name in STATIC if name not in table]
     geom = by_site(pd.read_table(geometry, usecols=["site_id", *extra]))
     # 有结构但漏行和结构本身缺失需要区分，要求几何表为未映射位点也保留一行。
     table = table.join(geom.loc[table.index], validate="one_to_one")
-    return table[esm + static].reset_index()
+    return table[esm + STATIC].reset_index()
 
 
 def main():

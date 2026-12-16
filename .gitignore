@@ -20,12 +20,6 @@
 !/train/sites_pred/new_src/
 !/train/sites_pred/new_src/*.py
 !/weights/
-!/weights/SHA256SUMS
-!/weights/model.json
-!/weights/G[15]_4[2-6].txt
-!/weights/Decomp_ens5_*_4[2-6].txt
-!/weights/DecompPair_ens5_*_4[2-6].txt
-!/weights/G[15].npz
 !/weights/IDA.npz
 !/weights/I3S.npz
 !/weights/5HTP.npz

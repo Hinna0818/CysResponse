@@ -1,6 +1,6 @@
 import argparse
 import hashlib
-import json
+from io import BytesIO
 from pathlib import Path
 
 import lightgbm as lgb
@@ -11,29 +11,33 @@ from scipy.special import expit
 
 WEIGHTS = Path(__file__).resolve().parent / "weights"
 ESM = [f"esm2_{i:03d}" for i in range(320)]
-GROUPS = {"G1": ["IDA", "I3S"], "G5": ["5HTP", "CAA", "CDCA", "DCA", "FA"]}
-MODELS = ["Decomp_ens5", "DecompPair_ens5"]
-SEEDS = [42, 43, 44, 45, 46]
+SHA256 = {
+    "IDA": "834288fd0d34588b811bacdb9aa28d26436fad12be959eb525bc8c1d42ec090f",
+    "I3S": "c719aca8b11a9dc8c19baa3b75fbab0553dd1c95a92aa1dfbabce3efcf6dad8a",
+    "5HTP": "02cb6f88c4951df6b41014e0431f9d7b5c58a2ea98764a52362fdfb9811b6c07",
+    "CAA": "aae063c88a372534f1e602496fcacabffffe58a152344284d01bc24498c8e2e0",
+    "CDCA": "ceee99d5f3ed94be4528330d07c2b8fe0fa5da1e044dcf6f6ccc81b072037124",
+    "DCA": "e02a8f9294807a99636b362e6d3ac6421a4454ce6816258fe336735f99e73885",
+    "FA": "e53e5a028436284ca211e3b84c9df02cb8373f1d8a9169fcb69fda86661d7760",
+}
+BRANCHES = ("L5_ListwiseBCE", "L1_Downside_Huber")
+MODEL = "Consensus2_ens5"
 COMPACT = ["esm2_ridge_log2fc", "esm2_logreg_down", "esm2_pls1", "esm2_pls2", "esm2_pls3"]
 
 
-def check_weights():
-    tasks = [task for group in GROUPS.values() for task in group]
-    tags = [*GROUPS, *(f"{model}_{task}" for model in MODELS for task in tasks)]
-    expected = {"model.json", *(f"{head}.npz" for head in [*GROUPS, *tasks]),
-                *(f"{tag}_{seed}.txt" for tag in tags for seed in SEEDS)}
-    lines = (WEIGHTS / "SHA256SUMS").read_text().splitlines()
-    hashes = {name: sha for sha, name in (line.split() for line in lines)}
-    if hashes.keys() != expected or len(lines) != len(expected):
-        raise ValueError("权重清单缺项、重复或包含未知文件")
-    for name, sha in hashes.items():
-        if hashlib.sha256((WEIGHTS / name).read_bytes()).hexdigest() != sha:
-            raise ValueError(f"权重校验失败 {name}")
-    cfg = json.loads((WEIGHTS / "model.json").read_text())
-    if (cfg["groups"] != GROUPS or cfg["models"] != MODELS or cfg["seeds"] != SEEDS
-            or cfg["features"][:5] != COMPACT or len(set(cfg["features"])) != 25):
-        raise ValueError("模型配置不匹配")
-    return cfg
+def load_weights(task):
+    if task not in SHA256:
+        raise ValueError(f"未知代谢物 {task}")
+    data = (WEIGHTS / f"{task}.npz").read_bytes()
+    if hashlib.sha256(data).hexdigest() != SHA256[task]:
+        raise ValueError(f"{task} 权重 SHA-256 不匹配")
+    with np.load(BytesIO(data), allow_pickle=False) as archive:
+        w = dict(archive)
+    names = w["features"].tolist()
+    if (w["metabolite"] != task or w["model"] != MODEL or w["plddt_cutoff"] != 50
+            or names[:5] != COMPACT or len(set(names)) != 25):
+        raise ValueError(f"{task} 模型配置不匹配")
+    return w
 
 
 def read_sites(path, names):
@@ -53,65 +57,64 @@ def read_sites(path, names):
     return df.site_id, df[ESM].to_numpy(dtype=np.float32), static
 
 
-def project(esm, head):
+def project(esm, w):
     # 与训练时 StandardScaler 和 PLS 的 float32 原位变换保持一致。
-    with np.load(WEIGHTS / f"{head}.npz", allow_pickle=False) as w:
-        z = esm.copy(order="K")
-        z -= w["mean"]
-        z /= w["scale"]
-        ridge = z @ w["ridge"] + w["ridge_bias"]
-        logistic = expit(z @ w["logistic"] + w["logistic_bias"])
-        z -= w["pls_mean"]
-        z /= w["pls_std"]
-        pls = z @ w["rotation"]
+    z = esm.copy(order="K")
+    z -= w["mean"]
+    z /= w["scale"]
+    ridge = z @ w["ridge"] + w["ridge_bias"]
+    logistic = expit(z @ w["logistic"] + w["logistic_bias"])
+    z -= w["pls_mean"]
+    z /= w["pls_std"]
+    pls = z @ w["rotation"]
     compact = np.column_stack([ridge, logistic, pls]).astype(np.float32)
     if compact.shape != (len(esm), 5) or not np.isfinite(compact).all():
-        raise ValueError(f"{head} 序列投影异常")
+        raise ValueError(f"{w['metabolite']} 序列投影异常")
     return compact
 
 
-def ensemble(tag, x, cfg):
-    estimates = []
-    for seed in SEEDS:
-        model = lgb.Booster(model_file=str(WEIGHTS / f"{tag}_{seed}.txt"))
-        if model.feature_name() != cfg["features"] or model.current_iteration() != cfg["rounds"]:
-            raise ValueError(f"{tag} 种子 {seed} 的特征顺序或树数量异常")
-        estimates.append(model.predict(x, raw_score=True, num_threads=2))
-    scores = np.mean(estimates, axis=0)
-    if not np.isfinite(scores).all():
-        raise ValueError(f"{tag} 预测出现非有限值")
-    return scores
+def ensemble(x, w):
+    score = np.zeros(len(x), dtype=np.float64)
+    for branch in BRANCHES:
+        weight, mu, sd, rounds = w[branch]
+        estimates = []
+        for seed in w["seeds"]:
+            native = w[f"{branch}_{seed}"].tobytes().decode("utf-8")
+            model = lgb.Booster(model_str=native)
+            if model.feature_name() != w["features"].tolist() or model.current_iteration() != rounds:
+                raise ValueError(f"{branch} 种子 {seed} 的特征顺序或迭代轮数异常")
+            estimates.append(model.predict(x, num_threads=2).astype(np.float32))
+        # 原训练流程先以 float32 求种子均值，再用训练折外统计量做标准化。
+        avg = np.mean(estimates, axis=0).astype(np.float64)
+        score += weight * (avg - mu) / (sd + w["epsilon"])
+    if not np.isfinite(score).all():
+        raise ValueError(f"{w['metabolite']} 预测出现非有限值")
+    return score
 
 
-def predict(path):
-    cfg = check_weights()
-    ids, esm, static = read_sites(path, cfg["features"])
+def predict(path, metabolite=None):
+    tasks = [metabolite] if metabolite is not None else list(SHA256)
+    names = None
     frames = []
-    for group, tasks in GROUPS.items():
-        shared = ensemble(group, np.column_stack([project(esm, group), static]), cfg)
-        raw = {}
-        for task in tasks:
-            x = np.column_stack([project(esm, task), static])
-            for model in MODELS:
-                raw[model, task] = ensemble(f"{model}_{task}", x, cfg)
-        # 特异项由同一批次全部处理的预测中心化，不使用任何实测响应或检测状态。
-        means = {m: np.mean([raw[m, t] for t in tasks], axis=0) for m in MODELS}
-        for task in tasks:
-            frame = pd.DataFrame({"site_id": ids, "metabolite": task, "batch": group,
-                                  "shared_score": shared})
-            for model in MODELS:
-                residual = raw[model, task] - means[model]
-                score = shared + residual
-                platt = cfg["platt"][task][model]
-                frame[f"residual_{model}"] = residual
-                frame[f"score_{model}"] = score
-                frame[f"prob_{model}"] = expit(platt["slope"] * score + platt["intercept"])
-            frames.append(frame)
+    for task in tasks:
+        w = load_weights(task)
+        if names is None:
+            names = w["features"].tolist()
+            ids, esm, static = read_sites(path, names)
+        elif names != w["features"].tolist():
+            raise ValueError(f"{task} 的输入顺序与其他模型不一致")
+        x = np.column_stack([project(esm, w), static])
+        score = ensemble(x, w)
+        frames.append(pd.DataFrame({
+            "site_id": ids, "metabolite": task, f"score_{MODEL}": score,
+            f"prob_{MODEL}": expit(w["slope"] * score + w["intercept"]),
+        }))
     return pd.concat(frames, ignore_index=True)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Cysresponse | Decomp & DecompPair")
+    parser = argparse.ArgumentParser(description="Cysresponse | CorePlus25 Consensus2")
+    parser.add_argument("--metabolite", choices=list(SHA256), help="只加载指定代谢物的模型")
     parser.add_argument("--input", type=Path, help="位点特征 TSV")
     parser.add_argument("--output", type=Path, help="新的预测 TSV 文件")
     parser.add_argument("--check", action="store_true", help="只核对模型配置与权重 SHA-256")
@@ -119,14 +122,15 @@ def main():
     if args.check:
         if args.input or args.output:
             parser.error("--check 不与输入输出参数合用")
-        check_weights()
-        print("OK: 80 LightGBM models, 9 ESM-2 projections, 1 configuration")
+        for task in ([args.metabolite] if args.metabolite else SHA256):
+            load_weights(task)
+            print(f"OK {task}.npz")
         return
     if not args.input or not args.output:
         parser.error("请同时提供 --input 和 --output")
     if args.output.exists():
         raise FileExistsError(args.output)
-    results = predict(args.input)
+    results = predict(args.input, args.metabolite)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     results.to_csv(args.output, sep="\t", index=False, mode="x")
     print(f"{len(results)} predictions -> {args.output}")
