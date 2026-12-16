@@ -1,6 +1,6 @@
-# Cysresponse
+# CysResponse
 
-Cysresponse 根据人类蛋白质的半胱氨酸（Cys）位点，预测代谢物处理后 IA-alkyne 标记信号下降至少一半（log₂FC ≤ −1）的可能性。**IDA、I3S、5HTP、CAA、CDCA、DCA、FA** 各有一个独立训练的 CorePlus25 双分支模型。
+CysResponse 根据人类蛋白质的半胱氨酸（Cys）位点，预测代谢物处理后 IA-alkyne 标记信号下降至少一半（log₂FC ≤ −1）的可能性。**IDA、I3S、5HTP、CAA、CDCA、DCA、FA** 各有一个独立训练的 CorePlus25 双分支模型。
 
 输入一份 Cys 清单即可。程序从 [UniProt](https://www.uniprot.org/) 读取序列并核对位点，用 [ESM-2 8M](https://huggingface.co/biohub/esm2_t6_8M_UR50D) 编码 Cys 周围的序列，从 [AlphaFold DB](https://alphafold.ebi.ac.uk/) 获取 v6 结构并计算局部理化特征，最后调用七个模型预测。无需原始质谱数据或实验标签。
 
@@ -9,8 +9,8 @@ Cysresponse 根据人类蛋白质的半胱氨酸（Cys）位点，预测代谢�
 使用 Python 3.11。macOS 需要安装 Xcode 命令行工具和 OpenMP（`brew install libomp`），Linux 需具备 C 编译器、Python 开发头文件和 OpenMP 运行库。
 
 ```bash
-git clone https://github.com/Hinna0818/Cysresponse.git
-cd Cysresponse
+git clone https://github.com/Hinna0818/CysResponse.git
+cd CysResponse
 python3.11 -m venv work/venv
 source work/venv/bin/activate
 python -m pip install -r requirements.txt

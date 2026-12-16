@@ -119,7 +119,7 @@ def predict(path, metabolite=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Cysresponse | CorePlus25 Consensus2")
+    parser = argparse.ArgumentParser(description="CysResponse | CorePlus25 Consensus2")
     parser.add_argument("--metabolite", choices=list(SHA256), help="只加载指定代谢物的模型")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--sites", type=Path, help="含 site_id 列的 Cys 位点清单 TSV")
