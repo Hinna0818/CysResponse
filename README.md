@@ -1,4 +1,5 @@
-# CysResponse
+# CysResponse: Predicting Metabolite-Induced Cysteine Labeling Responses from Competitive ABPP
+
 <div align="center">
   <img src="docs/CysResponse_v1.png" height="350" width="1000" />
 </div>
