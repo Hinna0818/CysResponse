@@ -1,6 +1,6 @@
 # CysResponse
 <div align="center">
-  <img src="docs/CysResponse_v1.png" height="200" />
+  <img src="docs/CysResponse_v1.png" height="350" width="1000" />
 </div>
 
 CysResponse 根据人类蛋白质的半胱氨酸（Cys）位点，预测代谢物处理后 IA-alkyne 标记信号下降至少一半（log₂FC ≤ −1）的可能性。**IDA、I3S、5HTP、CAA、CDCA、DCA、FA** 各有一个独立训练的 CorePlus25 双分支模型。
