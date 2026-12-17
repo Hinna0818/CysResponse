@@ -9,8 +9,6 @@
 !/examples/sites.tsv
 !/tests/
 !/tests/test_predict.py
-!/docs/
-!/docs/*.md
 !/uniprot_data/
 !/uniprot_data/*.py
 !/data_preprocess/
