@@ -26,7 +26,6 @@ class PredictionTest(unittest.TestCase):
         )
 
     def test_example(self):
-        # 首次运行会按示例蛋白编号下载参考数据，后续测试复用本地缓存。
         full = self.folder / "all.tsv"
         single = self.folder / "ida.tsv"
         for dest, args in [(full, []), (single, ["--metabolite", "IDA"])]:
@@ -48,8 +47,8 @@ class PredictionTest(unittest.TestCase):
     def test_invalid_sites(self):
         sites = self.folder / "sites.tsv"
         output = self.folder / "predictions.tsv"
-        for values, message in [(["P09382_C43"] * 2, "重复"), (["P09382_C1"], "实际为 M"),
-                                (["P09382_C136"], "超出蛋白长度")]:
+        for values, message in [(["P09382_C43"] * 2, "Duplicate"), (["P09382_C1"], "found M"),
+                                (["P09382_C136"], "exceeds sequence length")]:
             with self.subTest(values=values):
                 pd.DataFrame({"site_id": values}).to_csv(sites, sep="\t", index=False)
                 call = self.run_cli(sites, output)

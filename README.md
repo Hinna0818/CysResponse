@@ -1,16 +1,27 @@
-# CysResponse: Predicting Metabolite-Induced Cysteine Labeling Responses from Competitive ABPP
+<h1 align="center">CysResponse</h1>
 
-<div align="center">
-  <img src="docs/CysResponse_v1.png" height="350" width="1000" />
-</div>
+<p align="center">
+  <strong>Predicting metabolite-induced changes in cysteine labeling with competitive ABPP</strong>
+</p>
 
-CysResponse 根据人类蛋白质的半胱氨酸（Cys）位点，预测代谢物处理后 IA-alkyne 标记信号下降至少一半（log₂FC ≤ −1）的可能性。**IDA、I3S、5HTP、CAA、CDCA、DCA、FA** 各有一个独立训练的 CorePlus25 双分支模型。
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#predict-your-own-sites">Input format</a> ·
+  <a href="#interpret-the-results">Results</a> ·
+  <a href="docs/preprocessing.md">Offline prediction</a>
+</p>
 
-输入一份 Cys 清单即可。程序从 [UniProt](https://www.uniprot.org/) 读取序列并核对位点，用 [ESM-2 8M](https://huggingface.co/biohub/esm2_t6_8M_UR50D) 编码 Cys 周围的序列，从 [AlphaFold DB](https://alphafold.ebi.ac.uk/) 获取 v6 结构并计算局部理化特征，最后调用七个模型预测。无需原始质谱数据或实验标签。
+![CysResponse workflow for predicting cysteine labeling responses](docs/CysResponse_v1.png)
 
-## 安装
+CysResponse ranks human cysteine sites by how likely they are to show **at least a 50% decrease in IA-alkyne labeling** after metabolite treatment compared with the control (log₂FC ≤ −1). The models learn from competitive activity-based protein profiling (ABPP) experiments.
 
-使用 Python 3.11。macOS 需要安装 Xcode 命令行工具和 OpenMP（`brew install libomp`），Linux 需具备 C 编译器、Python 开发头文件和 OpenMP 运行库。
+Each metabolite has its own trained [CorePlus25 model](train/sites_pred/core25.py). All seven [weight files](weights/) are included. To make predictions, you only need UniProt accessions and cysteine positions.
+
+**Supported metabolites** · `IDA` · `I3S` · `5HTP` · `CAA` · `CDCA` · `DCA` · `FA`
+
+## Quick start
+
+Use **Python 3.11**. On macOS, install the Xcode Command Line Tools and OpenMP (`brew install libomp`). On Linux, install a C compiler, Python development headers and the OpenMP runtime.
 
 ```bash
 git clone https://github.com/Hinna0818/CysResponse.git
@@ -20,9 +31,21 @@ source work/venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-## 输入 Cys 清单
+Verify the weights and run the [two-site example](examples/sites.tsv) from the repository root.
 
-将位点保存为 UTF-8 制表符分隔文件 `my_cys.tsv`，只保留 `site_id` 一列，格式见 [examples/sites.tsv](examples/sites.tsv)。
+```bash
+python predict.py --check
+python predict.py --sites examples/sites.tsv --output work/example.tsv
+```
+
+The example produces **14 predictions** in `work/example.tsv`, one for each combination of two sites and seven metabolites. Choose a fresh output path for each run to avoid overwriting previous results.
+
+> [!NOTE]
+> The first run downloads [ESM-2 8M](https://huggingface.co/biohub/esm2_t6_8M_UR50D) and queries [UniProt](https://www.uniprot.org/) and [AlphaFold DB](https://alphafold.ebi.ac.uk/) by protein accession. Site positions and predictions stay on your machine. For sensitive protein lists, use [offline prediction](docs/preprocessing.md).
+
+## Predict your own sites
+
+Save your list as `my_cys.tsv`, a UTF-8 tab-separated file with a single column named `site_id`.
 
 ```tsv
 site_id
@@ -30,35 +53,46 @@ P09382_C43
 P09382_C3
 ```
 
-每行一个位点，格式为 UniProt 序列编号、`_C` 和从 1 开始的残基位置。例如 `P09382_C43` 表示 P09382 的第 43 个残基是 Cys。使用亚型时保留编号后缀，按该亚型的完整序列计数。重复位点、坐标越界或目标残基不是 Cys 时，程序会停止并指出问题。
+In `P09382_C43`, **P09382** is the UniProt accession and **43** is the position of the cysteine, counting from 1 in the full protein sequence. For an isoform, keep the accession suffix and use that isoform’s numbering. The program stops if a site is duplicated, falls outside the sequence or maps to a residue other than cysteine.
 
-## 运行预测
-
-在仓库根目录运行以下命令，默认预测全部七种代谢物。首次试用可将 `my_cys.tsv` 换成 `examples/sites.tsv`。
+**Run all seven models**
 
 ```bash
 python predict.py --sites my_cys.tsv --output predictions.tsv
 ```
 
-只预测 IDA 时，指定 `--metabolite`。每次运行请使用新的输出文件名。
+**Run a single model**
 
 ```bash
 python predict.py --sites my_cys.tsv --metabolite IDA --output ida.tsv
 ```
 
-默认按蛋白编号向 UniProt 和 AlphaFold DB 查询，首次运行还会从 Hugging Face 下载固定版本的 ESM-2。位点坐标和预测结果保留在本机。参考数据缓存在 `work/cache/`，可用 `--cache-dir` 指定其他目录。在线序列与注释可能随数据库更新而变化。网络或下载错误会中止预测。
+<details>
+<summary><strong>Cache, offline references and precomputed features</strong></summary>
 
-如已备好[本地参考数据](docs/preprocessing.md#3-序列与结构特征)，可加 `--reference-dir /path/to/project` 离线运行。该目录须包含 `uniprot_data/protein_sequences.tsv`，以及 `.environment_check/` 下的 UniProt 注释、ESM-2 和人类 AlphaFold v6 归档。
-
-## 查看结果
-
-输出为 TSV，每个「位点 × 代谢物」组合占一行。示例中的两个位点默认得到 14 行预测。筛选候选时，先按 `metabolite` 分组，再按 `score_Consensus2_ens5` 从高到低排序。
-
-| 列名 | 含义 |
+| Option | When to use it |
 | --- | --- |
-| `site_id` | 输入的 Cys 位点 |
-| `metabolite` | 代谢物编号 |
-| `score_Consensus2_ens5` | 排序分数，越高越优先验证 |
-| `prob_Consensus2_ens5` | 用训练集折外预测校准的 log₂FC ≤ −1 概率 |
+| `--cache-dir PATH` | Store downloads outside the default `work/cache/` directory. |
+| `--reference-dir PATH` | Read local UniProt sequences, annotations, ESM-2 weights and AlphaFold v6 structures without network access. |
+| `--input features.tsv` | Supply a complete feature table in place of `--sites` to skip feature extraction. |
 
-缺少匹配结构或位点 pLDDT 低于 50 时，模型按训练规则将 15 个局部结构特征视为缺失。对从未测量的位点，概率的准确性仍需独立验证。标记信号降低可能反映竞争或位点可及性变化，单凭预测无法确认直接共价修饰。
+Online records can change as databases are updated. To reproduce a run, keep the reference files you used. See the [reference directory layout and feature requirements](docs/preprocessing.md).
+
+</details>
+
+## Interpret the results
+
+**Rank sites within each metabolite** by sorting `score_Consensus2_ens5` from highest to lowest. The table shows the two IDA predictions from the example, sorted by score and rounded to three decimals.
+
+| site_id | metabolite | score_Consensus2_ens5 | prob_Consensus2_ens5 |
+| --- | --- | ---: | ---: |
+| P09382_C3 | IDA | 0.665 | 0.177 |
+| P09382_C43 | IDA | −0.411 | 0.103 |
+
+- **Score** ranks candidates for follow-up. Its units differ from log₂FC.
+- **Probability** estimates the chance of log₂FC ≤ −1 using calibration fitted to out-of-fold training predictions. Calibration on previously unmeasured sites still requires independent validation.
+
+The model combines ESM-2 sequence features with local chemical and structural features. If a site lacks a matching AlphaFold v6 structure or its pLDDT is below 50, the model treats all 15 local structural features as missing.
+
+> [!IMPORTANT]
+> Reduced IA-alkyne labeling can reflect competition or changes in cysteine accessibility. A prediction alone cannot establish direct covalent modification by a metabolite.

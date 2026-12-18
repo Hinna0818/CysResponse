@@ -1,4 +1,4 @@
-# 默认不收录工作数据，只开放发布所需的源码、文档和模型文件。
+# Allow only source files, documentation, examples and release weights.
 *
 !/.gitignore
 !/.gitattributes
@@ -9,19 +9,14 @@
 !/examples/sites.tsv
 !/tests/
 !/tests/test_predict.py
-!/docs/preprocessing.md
-!/uniprot_data/
-!/uniprot_data/*.py
+!/docs/
+!/docs/CysResponse_v1.png
 !/data_preprocess/
 !/data_preprocess/src/
 !/data_preprocess/src/*.py
-!/data_preprocess/src/*.R
 !/train/
 !/train/sites_pred/
-!/train/sites_pred/src/
-!/train/sites_pred/src/*.py
-!/train/sites_pred/new_src/
-!/train/sites_pred/new_src/*.py
+!/train/sites_pred/core25.py
 !/weights/
 !/weights/IDA.npz
 !/weights/I3S.npz
@@ -30,3 +25,4 @@
 !/weights/CDCA.npz
 !/weights/DCA.npz
 !/weights/FA.npz
+!/work/

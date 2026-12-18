@@ -1,7 +1,10 @@
 import hashlib
 
 import numpy as np
+import pandas as pd
 import torch
+from Bio.Data.IUPACData import protein_letters
+from Bio.SeqUtils.ProtParam import ProteinAnalysis
 from transformers import EsmForMaskedLM, EsmTokenizer
 
 
@@ -34,7 +37,7 @@ def encode_site_windows(sites, model_dir=None):
             if inputs.attention_mask.sum(1).tolist() != (batch.window_31.str.len() + 2).tolist():
                 raise ValueError("Token count differs from reference sequence length")
             rows = torch.arange(len(batch))
-            # 首个 token 为 CLS，蛋白质末端的残基位置由实际窗口长度决定。
+            # Account for CLS and truncated terminal windows.
             center = torch.from_numpy(batch.upstream_length.to_numpy(copy=True)) + 1
             if not inputs.input_ids[rows, center].eq(cys_token).all():
                 raise ValueError("Central token does not encode cysteine")
@@ -44,3 +47,15 @@ def encode_site_windows(sites, model_dir=None):
     if embedding.shape != (len(sites), 320) or not np.isfinite(embedding).all():
         raise ValueError("Invalid ESM-2 embedding matrix")
     return embedding
+
+
+def sequence_features(sites, model_dir):
+    sites = sites.reset_index(drop=True)
+    windows = sites.window_31
+    sites["window_acidic_fraction"] = windows.str.count("[DE]") / windows.str.len()
+    sites["window_basic_fraction"] = windows.str.count("[KRH]") / windows.str.len()
+    sites["window_gravy"] = [ProteinAnalysis(w).gravy() if set(w) <= set(protein_letters)
+                             else np.nan for w in windows]
+    embedding = encode_site_windows(sites, model_dir)
+    columns = [f"esm2_{i:03d}" for i in range(embedding.shape[1])]
+    return pd.concat([sites, pd.DataFrame(embedding, columns=columns)], axis=1)

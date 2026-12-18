@@ -43,11 +43,11 @@ def fetch(session, url, path, *, allow_missing=False, digest=None):
         response.raise_for_status()
         data = response.content
     if digest and hashlib.sha256(data).hexdigest() != digest:
-        raise ValueError(f"ESM-2 文件校验失败，请检查 {path}")
+        raise ValueError(f"ESM-2 checksum mismatch: {path}")
     if path.suffix == ".json":
         json.loads(data)
     if path.suffix == ".pdb" and b"\nATOM  " not in data:
-        raise ValueError(f"AlphaFold 返回的 PDB 格式无效 {path.name}")
+        raise ValueError(f"Invalid AlphaFold PDB: {path.name}")
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=path.parent, delete=False) as staged:
@@ -71,7 +71,7 @@ def online_sequences(session, cache, accessions):
         url = f"https://rest.uniprot.org/uniprotkb/{acc}.json?fields=accession,sequence,ft_disulfid,ft_binding"
         entry = json.loads(fetch(session, url, cache / "uniprot" / f"{acc}.json"))
         if entry.get("primaryAccession") != acc:
-            raise ValueError(f"UniProt 返回的序列编号与 {acc} 不一致，请核对主编号和亚型")
+            raise ValueError(f"UniProt accession mismatch for {acc}. Check the isoform.")
         sequences[acc] = entry["sequence"]["value"]
         entries.append(entry)
     return sequences, entries
@@ -82,12 +82,12 @@ def online_models(session, cache, accessions):
         folder = cache / "alphafold"
         data = fetch(session, f"https://alphafold.ebi.ac.uk/api/prediction/{acc}",
                      folder / f"{acc}.json", allow_missing=True)
-        # 只有查询明确没有预测条目时，才按缺少结构处理。下载失败应直接报错。
+        # Only a missing entry is optional. Download errors must propagate.
         if data is None:
             continue
         entries = json.loads(data)
         if not isinstance(entries, list):
-            raise ValueError(f"AlphaFold 条目格式异常 {acc}")
+            raise ValueError(f"Invalid AlphaFold response for {acc}")
         models = set()
         for entry in entries:
             name = entry["modelEntityId"]
@@ -108,13 +108,13 @@ def local_sequences(root, accessions):
     for chunk in pd.read_table(path, usecols=columns, chunksize=20000):
         for row in chunk[chunk.sequence_id.isin(accessions)].itertuples():
             if row.sequence_id in sequences:
-                raise ValueError(f"重复的 UniProt 序列 {row.sequence_id}")
+                raise ValueError(f"Duplicate sequence: {row.sequence_id}")
             if hashlib.sha256(row.sequence.encode()).hexdigest() != row.sequence_sha256:
-                raise ValueError(f"本地序列 SHA-256 校验失败 {row.sequence_id}")
+                raise ValueError(f"Sequence checksum mismatch: {row.sequence_id}")
             sequences[row.sequence_id] = row.sequence
     missing = set(accessions) - sequences.keys()
     if missing:
-        raise ValueError(f"本地参考库找不到以下序列 {sorted(missing)}")
+        raise ValueError(f"Missing local sequences: {sorted(missing)}")
     with gzip.open(root / ".environment_check/human_binding_disulfide.json.gz", "rt") as handle:
         entries = [e for e in json.load(handle)["results"] if e["primaryAccession"] in sequences]
     return sequences, entries
@@ -123,7 +123,7 @@ def local_sequences(root, accessions):
 def local_models(folder, accessions):
     path = folder / ARCHIVE
     if path.stat().st_size != ARCHIVE_BYTES:
-        raise ValueError(f"AlphaFold v6 人类归档大小不符 {path}")
+        raise ValueError(f"Unexpected AlphaFold v6 archive size: {path}")
     with tarfile.open(path, "r:") as archive:
         for member in archive:
             match = re.fullmatch(r"(AF-(.+)-F\d+-model_v6)\.pdb\.gz", member.name)
